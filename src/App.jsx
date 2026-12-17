@@ -163,7 +163,7 @@ export default function App(){
                   transformation:{width,height},
                   fill:'FFFFFF',
                   line:'none',
-                  text:line.text,
+                  children:[new Paragraph({children:[new TextRun({text:line.text,size:fontHalfPoints})],spacing:{before:0,after:0,line:1}})],
                   textOptions:{margins:{top:0,right:0,bottom:0,left:0},verticalAlignment:'center',wrap:false,shrinkTextOnOverflow:true},
                   floating:{
                     horizontalPosition:{relative:HorizontalPositionRelativeFrom.PAGE,offset:Math.round(left*emuPerPixel)},
@@ -172,8 +172,7 @@ export default function App(){
                     lockAnchor:true,
                     wrap:{type:TextWrappingType.NONE},
                     zIndex:100+index
-                  },
-                  run:{size:fontHalfPoints,fontFace:'Arial',color:'000000'}
+                  }
                 })],
                 spacing:{before:0,after:0,line:1}
               }));
