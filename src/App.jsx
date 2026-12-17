@@ -209,7 +209,7 @@ export default function App(){
           sections.push({
             properties:{page:{size:{width:pageWidthTwips,height:pageHeightTwips},margin:{top:0,right:0,bottom:0,left:0},header:0,footer:0}},
             ...(Object.keys(headers).length?{headers}:{}),
-            children:[new Paragraph({children:[new TextRun({text:' ',size:1})],spacing:{before:0,after:0,line:1}),...children]
+            children:[new Paragraph({children:[new TextRun({text:' ',size:1})],spacing:{before:0,after:0,line:1}}),...children]
           });
         }
       }
