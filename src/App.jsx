@@ -108,7 +108,6 @@ export default function App(){
     setMessage('Reconstruction de la mise en page et création du Word…');
     try{
       const sections=[];
-      let pageNumber=0;
       for(const item of files){
         const pageImages=item.pages?.length?item.pages:[{url:item.url,width:0,height:0}];
         const pageResults=item.blocks?.length===pageImages.length?item.blocks:[{text:item.text||'',lines:[],blocks:[]}];
@@ -129,13 +128,14 @@ export default function App(){
           const pageHeightTwips=Math.round(pageHeightPx*15);
           const emuPerPixel=9525;
           const pageText=(result.text??'').trim();
-          const editedLines=pageText.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+          const editedLines=pageText.split(/\r?\n/).map(line=>line.trim());
           const detectedLines=(result.lines||[]).filter(line=>line.text?.trim()&&line.bbox);
           const positionedLines=[];
 
           if(detectedLines.length){
             const lineHeight=Math.max(8,detectedLines[detectedLines.length-1].bbox.y1-detectedLines[detectedLines.length-1].bbox.y0);
             for(let index=0;index<editedLines.length;index++){
+              if(!editedLines[index])continue;
               const detected=detectedLines[index];
               if(detected){
                 positionedLines.push({text:editedLines[index],bbox:detected.bbox});
@@ -211,7 +211,6 @@ export default function App(){
             ...(Object.keys(headers).length?{headers}:{}),
             children:[new Paragraph({children:[new TextRun({text:' ',size:1})],spacing:{before:0,after:0,line:1}),...children]
           });
-          pageNumber++;
         }
       }
       const doc=new Document({
