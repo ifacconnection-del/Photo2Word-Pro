@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Upload, FileImage, FileText, Download, ScanText, Sparkles, Settings2, Trash2, RotateCcw, Eye, CheckCircle2, AlertCircle, LoaderCircle, ChevronDown, PanelLeftClose, Languages, ShieldCheck, Image as ImageIcon, FilePlus2, X, ZoomIn, ZoomOut, Copy, WandSparkles } from 'lucide-react';
 import { createWorker } from 'tesseract.js';
-import { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType, ImageRun, PageBreak } from 'docx';
+import { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType, ImageRun, PageBreak, Header, HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType } from 'docx';
+import { ShapeRun } from 'docx/shapes';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
@@ -48,7 +49,12 @@ export default function App(){
   },[activeId]);
 
   const getPageImages=async(item)=>{
-    if(!item.isPdf)return [{url:item.url,width:0,height:0}];
+    if(!item.isPdf){
+      const image=new Image();
+      image.src=item.url;
+      await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=reject;});
+      return [{url:item.url,width:image.naturalWidth,height:image.naturalHeight}];
+    }
     const bytes=await item.file.arrayBuffer();
     const pdf=await pdfjsLib.getDocument({data:bytes}).promise;
     const pages=[];
@@ -99,37 +105,126 @@ export default function App(){
   const removeFile=id=>{setFiles(prev=>{const target=prev.find(f=>f.id===id);if(target)URL.revokeObjectURL(target.url);return prev.filter(f=>f.id!==id)});if(activeId===id)setActiveId(files.find(f=>f.id!==id)?.id||null);};
   const exportDocx=async()=>{
     if(!files.length||!allText.trim()){setMessage('Lancez d’abord la reconnaissance de texte.');return;}
-    setMessage('Création du document Word multipage…');
+    setMessage('Reconstruction de la mise en page et création du Word…');
     try{
-      const children=[];
-      for(let i=0;i<files.length;i++){
-        const item=files[i];
-        const pageImages=item.pages?.length?item.pages:[{url:item.url}];
-        const pageTexts=item.blocks?.length===pageImages.length?item.blocks.map(p=>p.text||''):[item.text||''];
-        for(let pageIndex=0;pageIndex<Math.max(pageImages.length,pageTexts.length);pageIndex++){
-          if(i>0||pageIndex>0)children.push(new Paragraph({children:[new PageBreak()]}));
-          if(pageIndex===0)children.push(new Paragraph({text:item.name,heading:HeadingLevel.HEADING_1,spacing:{after:240}}));
-          const src=pageImages[pageIndex]?.url;
-          const pageText=pageTexts[pageIndex]??'';
-          const paragraphs=pageText.split(/\n+/).map(t=>t.trim()).filter(Boolean);
-          if(mode==='faithful'&&includeImage&&src){
-            // Preserve the source page as a clean visual facsimile on its own Word page.
-            const bytes=await (await fetch(src)).arrayBuffer();
-            const img=new Image();img.src=src;await new Promise((res,rej)=>{img.onload=res;img.onerror=rej});
-            const maxW=680,maxH=860,scale=Math.min(maxW/img.width,maxH/img.height);
-            children.push(new Paragraph({children:[new ImageRun({data:bytes,transformation:{width:img.width*scale,height:img.height*scale}})],alignment:AlignmentType.CENTER,spacing:{after:0}}));
-            // Put editable OCR text on the following page so it never distorts the original layout.
-            children.push(new Paragraph({children:[new PageBreak()]}));
+      const sections=[];
+      let pageNumber=0;
+      for(const item of files){
+        const pageImages=item.pages?.length?item.pages:[{url:item.url,width:0,height:0}];
+        const pageResults=item.blocks?.length===pageImages.length?item.blocks:[{text:item.text||'',lines:[],blocks:[]}];
+        for(let pageIndex=0;pageIndex<pageImages.length;pageIndex++){
+          const source=pageImages[pageIndex];
+          const result=pageResults[pageIndex]||{text:'',lines:[],blocks:[]};
+          const image=new Image();
+          image.src=source.url;
+          await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=reject;});
+          const sourceWidth=source.width||image.naturalWidth||1;
+          const sourceHeight=source.height||image.naturalHeight||1;
+
+          // Keep the source page's aspect ratio and use a 96-DPI Word page coordinate system.
+          const pageScale=1123/Math.max(sourceWidth,sourceHeight);
+          const pageWidthPx=Math.max(1,Math.round(sourceWidth*pageScale));
+          const pageHeightPx=Math.max(1,Math.round(sourceHeight*pageScale));
+          const pageWidthTwips=Math.round(pageWidthPx*15);
+          const pageHeightTwips=Math.round(pageHeightPx*15);
+          const emuPerPixel=9525;
+          const pageText=(result.text??'').trim();
+          const editedLines=pageText.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+          const detectedLines=(result.lines||[]).filter(line=>line.text?.trim()&&line.bbox);
+          const positionedLines=[];
+
+          if(detectedLines.length){
+            const lineHeight=Math.max(8,detectedLines[detectedLines.length-1].bbox.y1-detectedLines[detectedLines.length-1].bbox.y0);
+            for(let index=0;index<editedLines.length;index++){
+              const detected=detectedLines[index];
+              if(detected){
+                positionedLines.push({text:editedLines[index],bbox:detected.bbox});
+              }else{
+                const previous=positionedLines[positionedLines.length-1];
+                const priorBox=previous?.bbox||detectedLines[detectedLines.length-1].bbox;
+                const y=priorBox.y1+Math.max(lineHeight,12);
+                positionedLines.push({text:editedLines[index],bbox:{x0:priorBox.x0,y0:y,x1:priorBox.x1,y1:y+lineHeight}});
+              }
+            }
           }
-          children.push(new Paragraph({children:[new TextRun({text:'TRANSCRIPTION MODIFIABLE'+(pageIndex+1>1?' · PAGE '+(pageIndex+1):''),bold:true,color:'3157D5',size:20})],spacing:{before:100,after:180}}));
-          paragraphs.forEach(line=>children.push(new Paragraph({children:[new TextRun({text:line,size:22})],spacing:{after:100,line:320}})));
-          if(!paragraphs.length)children.push(new Paragraph({children:[new TextRun({text:'Aucun texte détecté sur cette page.',italics:true,color:'888888',size:20})]}));
+
+          const children=[];
+          if(positionedLines.length){
+            positionedLines.forEach((line,index)=>{
+              const box=line.bbox;
+              const left=Math.max(0,Math.min(pageWidthPx-1,box.x0*pageScale));
+              const top=Math.max(0,Math.min(pageHeightPx-1,box.y0*pageScale));
+              const width=Math.max(8,Math.min(pageWidthPx-left,Math.max(8,(box.x1-box.x0)*pageScale)));
+              const height=Math.max(9,Math.min(pageHeightPx-top,Math.max(9,(box.y1-box.y0)*pageScale*1.12)));
+              const fontHalfPoints=Math.max(10,Math.min(64,Math.round(height*1.28)));
+              children.push(new Paragraph({
+                children:[new ShapeRun({
+                  type:'rectangle',
+                  transformation:{width,height},
+                  fill:'FFFFFF',
+                  line:'none',
+                  text:line.text,
+                  textOptions:{margins:{top:0,right:0,bottom:0,left:0},verticalAlignment:'center',wrap:false,shrinkTextOnOverflow:true},
+                  floating:{
+                    horizontalPosition:{relative:HorizontalPositionRelativeFrom.PAGE,offset:Math.round(left*emuPerPixel)},
+                    verticalPosition:{relative:VerticalPositionRelativeFrom.PAGE,offset:Math.round(top*emuPerPixel)},
+                    allowOverlap:true,
+                    lockAnchor:true,
+                    wrap:{type:TextWrappingType.NONE},
+                    zIndex:100+index
+                  },
+                  run:{size:fontHalfPoints,fontFace:'Arial',color:'000000'}
+                })],
+                spacing:{before:0,after:0,line:1}
+              }));
+            });
+          }else if(pageText){
+            children.push(new Paragraph({children:[new TextRun({text:pageText,size:22})]}));
+          }else{
+            children.push(new Paragraph({children:[new TextRun({text:'Aucun texte détecté sur cette page.',italics:true,color:'888888',size:20})]}));
+          }
+
+          const headers={};
+          if(mode==='faithful'&&includeImage){
+            // Normalize source images to PNG so JPG/WEBP/BMP/PDF pages share one reliable path.
+            const canvas=document.createElement('canvas');
+            canvas.width=image.naturalWidth;
+            canvas.height=image.naturalHeight;
+            canvas.getContext('2d').drawImage(image,0,0);
+            const pngUrl=canvas.toDataURL('image/png');
+            const imageBytes=await (await fetch(pngUrl)).arrayBuffer();
+            headers.default=new Header({children:[new Paragraph({children:[new ImageRun({
+              type:'png',
+              data:imageBytes,
+              transformation:{width:pageWidthPx,height:pageHeightPx},
+              floating:{
+                horizontalPosition:{relative:HorizontalPositionRelativeFrom.PAGE,offset:0},
+                verticalPosition:{relative:VerticalPositionRelativeFrom.PAGE,offset:0},
+                behindDocument:true,
+                allowOverlap:true,
+                wrap:{type:TextWrappingType.NONE}
+              }
+            })]})]});
+          }
+
+          sections.push({
+            properties:{page:{size:{width:pageWidthTwips,height:pageHeightTwips},margin:{top:0,right:0,bottom:0,left:0},header:0,footer:0}},
+            ...(Object.keys(headers).length?{headers}:{}),
+            children:[new Paragraph({children:[new TextRun({text:' ',size:1})],spacing:{before:0,after:0,line:1}),...children]
+          });
+          pageNumber++;
         }
       }
-      const doc=new Document({creator:'Image2Word Pro',title:'Document converti avec Image2Word Pro',description:'Transcription OCR modifiable',sections:[{properties:{page:{margin:{top:850,right:850,bottom:850,left:850}}},children}]});
-      const blob=await Packer.toBlob(doc);downloadBlob(blob,'Image2Word-'+Date.now()+'.docx');
-      setMessage('Document Word multipage téléchargé.');
-    }catch(e){console.error(e);setMessage('Erreur pendant la création du Word : '+e.message);}
+      const doc=new Document({
+        creator:'Image2Word Pro',
+        title:'Document reconstruit avec Image2Word Pro',
+        description:'Pages originales avec blocs OCR éditables positionnés selon leurs coordonnées de reconnaissance.',
+        sections
+      });
+      const blob=await Packer.toBlob(doc);
+      downloadBlob(blob,'Image2Word-reconstruit-'+Date.now()+'.docx');
+      setMessage('Document Word reconstruit : blocs OCR éditables replacés à leurs coordonnées d’origine.');
+    }catch(e){console.error(e);setMessage('Erreur pendant la reconstruction Word : '+(e.message||'erreur inconnue'));}
   };
   const downloadBlob=(blob,name)=>{const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
   const exportText=()=>{if(!allText.trim()){setMessage('Aucun texte à exporter.');return;}downloadBlob(new Blob([allText],{type:'text/plain;charset=utf-8'}),'transcription.txt');setMessage('Fichier texte téléchargé.');};
@@ -165,7 +260,7 @@ export default function App(){
             <div className="text-footer"><span>{(active?.blocks?.[active.pageIndex||0]?.text??active?.text??'').length} caractères {active?.blocks?.[active.pageIndex||0]?.confidence!==undefined&&' · Confiance OCR : '+active.blocks[active.pageIndex||0].confidence+'%'}</span>{active?.text!==undefined&&<button className="subtle-action" onClick={()=>navigator.clipboard?.writeText(active.text)}><Copy size={14}/> Copier</button>}</div>
           </section>
         </div>}
-        {files.length>0&&<section className="settings-panel"><div className="settings-title"><Settings2 size={17}/><b>Paramètres de conversion</b></div><div className="settings-grid"><label className="setting"><span>Langue du document</span><div className="select-wrap"><Languages size={15}/><select value={language} onChange={e=>{setLanguage(e.target.value);setWorker(null);setFiles(prev=>prev.map(f=>({...f,text:undefined,blocks:[],pages:[]})))}}>{LANGUAGES.map(l=><option key={l.code} value={l.code}>{l.label}</option>)}</select><ChevronDown size={14}/></div></label><label className="setting"><span>Mode de reconstruction</span><div className="select-wrap"><Sparkles size={15}/><select value={mode} onChange={e=>setMode(e.target.value)}><option value="faithful">Fidélité visuelle + texte modifiable</option><option value="text">Texte modifiable uniquement</option></select><ChevronDown size={14}/></div></label><label className="setting check-setting"><input type="checkbox" checked={includeImage} onChange={e=>setIncludeImage(e.target.checked)}/><span>Inclure l’image originale dans Word</span></label><label className="setting check-setting"><input type="checkbox" checked={enhanceImage} onChange={e=>setEnhanceImage(e.target.checked)}/><span>Améliorer le contraste avant OCR</span></label></div><div className="settings-note"><AlertCircle size={14}/> Le mode fidélité place chaque page originale intacte, puis sa transcription OCR modifiable sur une page Word séparée afin de ne pas déformer la mise en page.</div></section>}
+        {files.length>0&&<section className="settings-panel"><div className="settings-title"><Settings2 size={17}/><b>Paramètres de conversion</b></div><div className="settings-grid"><label className="setting"><span>Langue du document</span><div className="select-wrap"><Languages size={15}/><select value={language} onChange={e=>{setLanguage(e.target.value);setWorker(null);setFiles(prev=>prev.map(f=>({...f,text:undefined,blocks:[],pages:[]})))}}>{LANGUAGES.map(l=><option key={l.code} value={l.code}>{l.label}</option>)}</select><ChevronDown size={14}/></div></label><label className="setting"><span>Mode de reconstruction</span><div className="select-wrap"><Sparkles size={15}/><select value={mode} onChange={e=>setMode(e.target.value)}><option value="faithful">Fidélité visuelle + texte modifiable</option><option value="text">Texte modifiable uniquement</option></select><ChevronDown size={14}/></div></label><label className="setting check-setting"><input type="checkbox" checked={includeImage} onChange={e=>setIncludeImage(e.target.checked)}/><span>Inclure l’image originale dans Word</span></label><label className="setting check-setting"><input type="checkbox" checked={enhanceImage} onChange={e=>setEnhanceImage(e.target.checked)}/><span>Améliorer le contraste avant OCR</span></label></div><div className="settings-note"><AlertCircle size={14}/> Le mode fidélité utilise la page originale comme fond et replace chaque ligne OCR dans une zone Word modifiable à ses coordonnées détectées. La police et les dimensions restent estimées par OCR.</div></section>}
         <div className="action-bar">{files.length>0&&<button className="btn btn-outline" onClick={()=>{files.forEach(f=>URL.revokeObjectURL(f.url));setFiles([]);setActiveId(null);setStatus('idle');setMessage('Espace de travail vidé.')}}><Trash2 size={16}/> Tout effacer</button>}<div className="action-right">{files.length>0&&<button className="btn btn-secondary" onClick={runOCR} disabled={status==='processing'}>{status==='processing'?<><LoaderCircle className="spin" size={17}/> Analyse…</>:<><Sparkles size={16}/> {completed?'Relancer l’analyse':'Reconnaître le texte'}</>}</button>}<button className="btn btn-primary" onClick={exportDocx} disabled={!completed||status==='processing'}><Download size={17}/> Exporter en Word <span className="btn-tag">.DOCX</span></button></div></div>
         {status==='processing'&&<div className="progress-wrap"><div className="progress-label"><span>{message}</span><b>{progress}%</b></div><div className="progress-track"><div style={{width:progress+'%'}}/></div></div>}
         {message&&status!=='processing'&&<div className={'message '+(status==='error'?'error':'')}><CheckCircle2 size={15}/>{message}<button onClick={()=>setMessage('')}><X size={14}/></button></div>}
