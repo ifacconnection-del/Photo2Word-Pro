@@ -1,0 +1,19 @@
+{
+  "name": "Image2Word Pro",
+  "short_name": "Image2Word",
+  "description": "Convertissez vos photos et PDF en documents Word modifiables.",
+  "lang": "fr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f5f7fb",
+  "theme_color": "#101b35",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
