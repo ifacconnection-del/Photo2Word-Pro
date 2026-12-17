@@ -22,6 +22,7 @@ export default function App(){
   const [zoom,setZoom]=useState(100);
   const [showBoxes,setShowBoxes]=useState(true);
   const [includeImage,setIncludeImage]=useState(true);
+  const [enhanceImage,setEnhanceImage]=useState(true);
   const [exportType,setExportType]=useState('docx');
   const [isDragging,setIsDragging]=useState(false);
   const [worker,setWorker]=useState(null);
@@ -60,6 +61,17 @@ export default function App(){
     return pages;
   };
 
+  const prepareOCRImage=(source)=>new Promise((resolve)=>{
+    if(!enhanceImage){resolve(source);return;}
+    const img=new Image();img.onload=()=>{
+      const canvas=document.createElement('canvas');canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(img,0,0);
+      const frame=ctx.getImageData(0,0,canvas.width,canvas.height);const pixels=frame.data;
+      for(let p=0;p<pixels.length;p+=4){const gray=0.299*pixels[p]+0.587*pixels[p+1]+0.114*pixels[p+2];const value=Math.max(0,Math.min(255,(gray-128)*1.22+128));pixels[p]=pixels[p+1]=pixels[p+2]=value;}
+      ctx.putImageData(frame,0,0);resolve(canvas.toDataURL('image/png'));
+    };img.onerror=()=>resolve(source);img.src=source;
+  });
+
   const runOCR=async()=>{
     if(!files.length){inputRef.current?.click();return;}
     setStatus('processing');setProgress(1);setMessage('Préparation du moteur de reconnaissance…');
@@ -71,9 +83,10 @@ export default function App(){
         setMessage('Analyse de '+item.name+'…');
         const pages=await getPageImages(item);const pageResults=[];
         for(let i=0;i<pages.length;i++){
-          const result=await ocrWorker.recognize(pages[i].url);
+          const ocrImage=await prepareOCRImage(pages[i].url);
+          const result=await ocrWorker.recognize(ocrImage);
           const data=result.data;
-          pageResults.push({text:data.text,blocks:(data.words||[]).map(w=>({text:w.text,confidence:Math.round(w.confidence),bbox:w.bbox})).filter(w=>w.text.trim())});
+          pageResults.push({text:data.text,confidence:Math.round(data.confidence||0),lines:(data.lines||[]).map(line=>({text:line.text,confidence:Math.round(line.confidence||0),bbox:line.bbox})),blocks:(data.words||[]).map(w=>({text:w.text,confidence:Math.round(w.confidence),bbox:w.bbox})).filter(w=>w.text.trim())});
           setProgress(Math.round(((i+1)/pages.length)*100));
         }
         updateFile(item.id,{pages,text:pageResults.map(p=>p.text).join('\n\n'),blocks:pageResults,pageIndex:0});
@@ -86,30 +99,33 @@ export default function App(){
   const removeFile=id=>{setFiles(prev=>{const target=prev.find(f=>f.id===id);if(target)URL.revokeObjectURL(target.url);return prev.filter(f=>f.id!==id)});if(activeId===id)setActiveId(files.find(f=>f.id!==id)?.id||null);};
   const exportDocx=async()=>{
     if(!files.length||!allText.trim()){setMessage('Lancez d’abord la reconnaissance de texte.');return;}
-    setMessage('Création du document Word…');
+    setMessage('Création du document Word multipage…');
     try{
       const children=[];
       for(let i=0;i<files.length;i++){
         const item=files[i];
-        if(i>0)children.push(new Paragraph({children:[new PageBreak()]}));
-        children.push(new Paragraph({text:item.name,heading:HeadingLevel.HEADING_1,spacing:{after:240}}));
-        if(mode==='faithful'&&includeImage){
-          const page=item.pages?.[0];
-          const src=page?.url||(!item.isPdf?item.url:null);
-          if(src){
-            const blob=await (await fetch(src)).blob();const bytes=await blob.arrayBuffer();
+        const pageImages=item.pages?.length?item.pages:[{url:item.url}];
+        const pageTexts=item.blocks?.length===pageImages.length?item.blocks.map(p=>p.text||''):[item.text||''];
+        for(let pageIndex=0;pageIndex<Math.max(pageImages.length,pageTexts.length);pageIndex++){
+          if(i>0||pageIndex>0)children.push(new Paragraph({children:[new PageBreak()]}));
+          if(pageIndex===0)children.push(new Paragraph({text:item.name,heading:HeadingLevel.HEADING_1,spacing:{after:240}}));
+          const src=pageImages[pageIndex]?.url;
+          if(mode==='faithful'&&includeImage&&src){
+            const bytes=await (await fetch(src)).arrayBuffer();
             const img=new Image();img.src=src;await new Promise((res,rej)=>{img.onload=res;img.onerror=rej});
-            const maxW=590,maxH=700,scale=Math.min(maxW/img.width,maxH/img.height,1);
-            children.push(new Paragraph({children:[new ImageRun({data:bytes,transformation:{width:img.width*scale,height:img.height*scale}})],alignment:AlignmentType.CENTER,spacing:{after:240}}));
-            children.push(new Paragraph({children:[new TextRun({text:'TRANSCRIPTION MODIFIABLE',bold:true,color:'3157D5',size:20})],spacing:{before:160,after:100}}));
+            const maxW=590,maxH=690,scale=Math.min(maxW/img.width,maxH/img.height,1);
+            children.push(new Paragraph({children:[new ImageRun({data:bytes,transformation:{width:img.width*scale,height:img.height*scale}})],alignment:AlignmentType.CENTER,spacing:{after:180}}));
+            children.push(new Paragraph({children:[new TextRun({text:'TRANSCRIPTION MODIFIABLE',bold:true,color:'3157D5',size:20})],spacing:{before:100,after:100}}));
           }
+          const pageText=pageTexts[pageIndex]??'';
+          const paragraphs=pageText.split(/\n+/).map(t=>t.trim()).filter(Boolean);
+          paragraphs.forEach(line=>children.push(new Paragraph({children:[new TextRun({text:line,size:22})],spacing:{after:100,line:320}})));
+          if(!paragraphs.length)children.push(new Paragraph({children:[new TextRun({text:'Aucun texte détecté sur cette page.',italics:true,color:'888888',size:20})]}));
         }
-        const paragraphs=(item.text||'').split(/\n+/).map(t=>t.trim()).filter(Boolean);
-        paragraphs.forEach(line=>children.push(new Paragraph({children:[new TextRun({text:line,size:22})],spacing:{after:120,line:320}})));
       }
-      const doc=new Document({sections:[{properties:{page:{margin:{top:900,right:900,bottom:900,left:900}}},children}]});
+      const doc=new Document({creator:'Image2Word Pro',title:'Document converti avec Image2Word Pro',description:'Transcription OCR modifiable',sections:[{properties:{page:{margin:{top:850,right:850,bottom:850,left:850}}},children}]});
       const blob=await Packer.toBlob(doc);downloadBlob(blob,'Image2Word-'+Date.now()+'.docx');
-      setMessage('Document Word téléchargé.');
+      setMessage('Document Word multipage téléchargé.');
     }catch(e){console.error(e);setMessage('Erreur pendant la création du Word : '+e.message);}
   };
   const downloadBlob=(blob,name)=>{const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
@@ -146,7 +162,7 @@ export default function App(){
             <div className="text-footer"><span>{active?.text?.length||0} caractères</span>{active?.text!==undefined&&<button className="subtle-action" onClick={()=>navigator.clipboard?.writeText(active.text)}><Copy size={14}/> Copier</button>}</div>
           </section>
         </div>}
-        {files.length>0&&<section className="settings-panel"><div className="settings-title"><Settings2 size={17}/><b>Paramètres de conversion</b></div><div className="settings-grid"><label className="setting"><span>Langue du document</span><div className="select-wrap"><Languages size={15}/><select value={language} onChange={e=>{setLanguage(e.target.value);setWorker(null);setFiles(prev=>prev.map(f=>({...f,text:undefined,blocks:[],pages:[]})))}}>{LANGUAGES.map(l=><option key={l.code} value={l.code}>{l.label}</option>)}</select><ChevronDown size={14}/></div></label><label className="setting"><span>Mode de reconstruction</span><div className="select-wrap"><Sparkles size={15}/><select value={mode} onChange={e=>setMode(e.target.value)}><option value="faithful">Fidélité visuelle + texte modifiable</option><option value="text">Texte modifiable uniquement</option></select><ChevronDown size={14}/></div></label><label className="setting check-setting"><input type="checkbox" checked={includeImage} onChange={e=>setIncludeImage(e.target.checked)}/><span>Inclure l’image originale dans Word</span></label></div><div className="settings-note"><AlertCircle size={14}/> Le mode fidélité conserve l’original comme référence et ajoute une transcription Word modifiable. La mise en page du texte peut nécessiter des ajustements.</div></section>}
+        {files.length>0&&<section className="settings-panel"><div className="settings-title"><Settings2 size={17}/><b>Paramètres de conversion</b></div><div className="settings-grid"><label className="setting"><span>Langue du document</span><div className="select-wrap"><Languages size={15}/><select value={language} onChange={e=>{setLanguage(e.target.value);setWorker(null);setFiles(prev=>prev.map(f=>({...f,text:undefined,blocks:[],pages:[]})))}}>{LANGUAGES.map(l=><option key={l.code} value={l.code}>{l.label}</option>)}</select><ChevronDown size={14}/></div></label><label className="setting"><span>Mode de reconstruction</span><div className="select-wrap"><Sparkles size={15}/><select value={mode} onChange={e=>setMode(e.target.value)}><option value="faithful">Fidélité visuelle + texte modifiable</option><option value="text">Texte modifiable uniquement</option></select><ChevronDown size={14}/></div></label><label className="setting check-setting"><input type="checkbox" checked={includeImage} onChange={e=>setIncludeImage(e.target.checked)}/><span>Inclure l’image originale dans Word</span></label><label className="setting check-setting"><input type="checkbox" checked={enhanceImage} onChange={e=>setEnhanceImage(e.target.checked)}/><span>Améliorer le contraste avant OCR</span></label></div><div className="settings-note"><AlertCircle size={14}/> Le mode fidélité conserve l’original comme référence et ajoute une transcription Word modifiable. La mise en page du texte peut nécessiter des ajustements.</div></section>}
         <div className="action-bar">{files.length>0&&<button className="btn btn-outline" onClick={()=>{files.forEach(f=>URL.revokeObjectURL(f.url));setFiles([]);setActiveId(null);setStatus('idle');setMessage('Espace de travail vidé.')}}><Trash2 size={16}/> Tout effacer</button>}<div className="action-right">{files.length>0&&<button className="btn btn-secondary" onClick={runOCR} disabled={status==='processing'}>{status==='processing'?<><LoaderCircle className="spin" size={17}/> Analyse…</>:<><Sparkles size={16}/> {completed?'Relancer l’analyse':'Reconnaître le texte'}</>}</button>}<button className="btn btn-primary" onClick={exportDocx} disabled={!completed||status==='processing'}><Download size={17}/> Exporter en Word <span className="btn-tag">.DOCX</span></button></div></div>
         {status==='processing'&&<div className="progress-wrap"><div className="progress-label"><span>{message}</span><b>{progress}%</b></div><div className="progress-track"><div style={{width:progress+'%'}}/></div></div>}
         {message&&status!=='processing'&&<div className={'message '+(status==='error'?'error':'')}><CheckCircle2 size={15}/>{message}<button onClick={()=>setMessage('')}><X size={14}/></button></div>}
